@@ -1,4 +1,4 @@
-name: audio-selector obs trigger
+name: audio_selector obs trigger
 
 on:
   push:
@@ -11,44 +11,62 @@ on:
       - '!**.png'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-    - name: checkout_audio-selector
+    - name: checkout_audio_selector
       uses: actions/checkout@v4
 
     - name: prepare obs
       run: |
-        sudo apt-get install nodejs
-        ./prepare_obs audio-selector
+        ./prepare_obs audio_selector
+
     - uses: actions/upload-artifact@v4
       with:
-        name: audio-selector
+        name: audio_selector
         path: ~/stage
+
     - shell: bash
       name: trigger_obs
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        OBS_TOKEN: ${{ secrets.OBS_TOKEN_AUDIO_SELECTOR }}
       run: |
-        # create ssh environment
-        mkdir ~/.ssh
-        echo "${{secrets.sf_private_key}}" > ~/.private_key
-        chmod 600 ~/.private_key
-        echo "${{secrets.sf_known_hosts}}" > ~/.ssh/known_hosts
         # create gpg environment
         echo "Importing gpg key"
         echo "${{secrets.software_key}}" | gpg --batch --import
-        echo "Listing gpg key"
-        gpg --list-secret-keys --keyid-format LONG
-        # create archive and transfer
+        # create archive and detached signature
         cd ~/stage
-        tar cvfz $GITHUB_WORKSPACE/audio-selector-obs.tar.gz *
-        # create detached signature for obs archive
+        tar cvfz "$GITHUB_WORKSPACE/audio_selector-obs.tar.gz" *
         echo "${{secrets.software_passphrase}}" | gpg2 --pinentry-mode loopback \
           --passphrase-fd 0 --default-key "${{secrets.software_user}}" \
-          -o audio-selector-obs.sig --detach-sig $GITHUB_WORKSPACE/audio-selector-obs.tar.gz
-        # copy to /home/frs/project/indimail
-        scp -q -i ~/.private_key $GITHUB_WORKSPACE/audio-selector-obs.tar.gz \
-          ~/stage/audio-selector-obs.sig "${{secrets.sf_user}}:${{secrets.sf_upload_path}}"
-        rm -f ~/.private_key ~/.ssh/known_hosts $GITHUB_WORKSPACE/audio-selector-obs.tar.gz
+          -o "$GITHUB_WORKSPACE/audio_selector-obs.sig" --detach-sig "$GITHUB_WORKSPACE/audio_selector-obs.tar.gz"
+
+        # Return to git repo so gh detects the repository
+        cd "$GITHUB_WORKSPACE"
+
+        # Publish to GitHub Release tag 'obs-audio_selector'
+        TAG="obs-audio_selector"
+        if ! gh release view "$TAG" >/dev/null 2>&1; then
+          gh release create "$TAG" \
+            --title "OBS Build Artifacts: audio_selector" \
+            --notes "Automated build artifacts for openSUSE Build Service" \
+            --prerelease
+        fi
+        gh release upload "$TAG" \
+          "$GITHUB_WORKSPACE/audio_selector-obs.tar.gz" \
+          "$GITHUB_WORKSPACE/audio_selector-obs.sig" \
+          --clobber
+
+        # Trigger OBS rebuild
+        if [ -n "$OBS_TOKEN" ]; then
+          curl -f -s -X POST -H "Authorization: Token $OBS_TOKEN" \
+            "https://opensuse.org"
+        fi
+
+        rm -f "$GITHUB_WORKSPACE/audio_selector-obs.tar.gz" "$GITHUB_WORKSPACE/audio_selector-obs.sig"
         rm -rf ~/stage
